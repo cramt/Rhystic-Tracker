@@ -9,6 +9,7 @@ export interface GeneralTabProps {
   // Search flags
   matchMinimize: boolean;
   matchAutoSwitch: boolean;
+  matchAutoSwitchDraft: boolean;
   matchAlwaysOnTop: boolean;
   matchAudioCues: boolean;
   matchExcludeSparky: boolean;
@@ -21,6 +22,7 @@ export interface GeneralTabProps {
   // State values
   minimizeToTray: boolean;
   autoSwitchLiveHud: boolean;
+  autoSwitchDraftHud: boolean;
   liveHudAlwaysOnTop: boolean;
   excludeSparkyMatches: boolean;
   enableAudioCues: boolean;
@@ -37,6 +39,7 @@ export interface GeneralTabProps {
   // Action Handlers
   onToggleMinimizeToTray: (val: boolean) => void;
   onToggleAutoSwitchLiveHud: (val: boolean) => void;
+  onToggleAutoSwitchDraftHud: (val: boolean) => void;
   onToggleAlwaysOnTop: (val: boolean) => void;
   onToggleExcludeSparky: (val: boolean) => void;
   onToggleAudioCues: (val: boolean) => void;
@@ -53,6 +56,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   isSearching,
   matchMinimize,
   matchAutoSwitch,
+  matchAutoSwitchDraft,
   matchAlwaysOnTop,
   matchAudioCues,
   matchExcludeSparky,
@@ -63,6 +67,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   matchSetupWizard,
   minimizeToTray,
   autoSwitchLiveHud,
+  autoSwitchDraftHud,
   liveHudAlwaysOnTop,
   excludeSparkyMatches,
   enableAudioCues,
@@ -75,6 +80,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   startupTabOptions,
   onToggleMinimizeToTray,
   onToggleAutoSwitchLiveHud,
+  onToggleAutoSwitchDraftHud,
   onToggleAlwaysOnTop,
   onToggleExcludeSparky,
   onToggleAudioCues,
@@ -156,6 +162,37 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
                     style={autoSwitchLiveHud ? { backgroundColor: MTG_COLORS.green.base } : undefined}
                     className={`inline-block h-3.5 w-3.5 transform transition-transform ${
                       autoSwitchLiveHud ? 'translate-x-5' : 'translate-x-0.5 bg-neutral-500'
+                    }`}
+                  />
+                </button>
+              </div>
+            )}
+
+            {/* Auto Switch Draft Assistant */}
+            {(matchAutoSwitchDraft || !isSearching) && (
+              <div className="flex items-center justify-between py-3">
+                <div className="space-y-0.5 pr-4">
+                  <p className="text-xs font-bold text-white uppercase tracking-wide font-sans">
+                    Auto-Switch to Draft Assistant on Draft Start
+                  </p>
+                  <p className="text-xs font-sans text-neutral-400">
+                    Automatically switch to the Draft Assistant tab whenever you join a draft or sealed event in MTGA.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoSwitchDraftHud}
+                  onClick={() => onToggleAutoSwitchDraftHud(!autoSwitchDraftHud)}
+                  style={autoSwitchDraftHud ? { backgroundColor: MTG_COLORS.green.bg, borderColor: MTG_COLORS.green.border } : undefined}
+                  className={`relative inline-flex items-center h-5 w-10 shrink-0 cursor-pointer border transition-colors ${
+                    autoSwitchDraftHud ? '' : 'bg-white/[0.04] border-white/15'
+                  }`}
+                >
+                  <span
+                    style={autoSwitchDraftHud ? { backgroundColor: MTG_COLORS.green.base } : undefined}
+                    className={`inline-block h-3.5 w-3.5 transform transition-transform ${
+                      autoSwitchDraftHud ? 'translate-x-5' : 'translate-x-0.5 bg-neutral-500'
                     }`}
                   />
                 </button>

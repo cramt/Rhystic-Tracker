@@ -51,6 +51,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [autoSwitchLiveHud, setAutoSwitchLiveHud] = useState(() => {
     return localStorage.getItem('autoSwitchLiveHud') === 'true';
   });
+  const [autoSwitchDraftHud, setAutoSwitchDraftHud] = useState(() => {
+    return localStorage.getItem('autoSwitchDraftHud') === 'true';
+  });
   const [liveHudAlwaysOnTop, setLiveHudAlwaysOnTop] = useState(() => {
     return localStorage.getItem('liveHudAlwaysOnTop') === 'true';
   });
@@ -300,6 +303,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleToggleAutoSwitchLiveHud = (val: boolean) => {
     setAutoSwitchLiveHud(val);
     localStorage.setItem('autoSwitchLiveHud', String(val));
+  };
+
+  const handleToggleAutoSwitchDraftHud = (val: boolean) => {
+    setAutoSwitchDraftHud(val);
+    localStorage.setItem('autoSwitchDraftHud', String(val));
   };
 
   const handleToggleAlwaysOnTop = async (val: boolean) => {
@@ -677,6 +685,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const startupTabOptions = [
     { value: 'dashboard', label: 'Dashboard (Overview)' },
     { value: 'live', label: 'Live Match HUD' },
+    { value: 'draft', label: 'Draft Assistant' },
     { value: 'matches', label: 'Match History' },
     { value: 'decks', label: 'Deck Library' },
     { value: 'collection', label: 'Card Library / Collection' },
@@ -735,6 +744,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   // Specific setting search matches
   const matchMinimize = matchesSearch(['minimize', 'tray', 'background', 'system tray', 'close', 'desktop', 'lifecycle', 'window']);
+  const matchAutoSwitchDraft = matchesSearch(['draft', 'draft assistant', 'auto-switch', 'auto switch', '17lands', 'limited', 'sealed', 'pick']);
   const matchAutoSwitch = matchesSearch(['auto-switch', 'auto switch', 'live match', 'live hud', 'game start', 'automatic', 'tab switch']);
   const matchAlwaysOnTop = matchesSearch(['always on top', 'pin window', 'floating', 'overlay', 'window pin', 'hud pin', 'borderless']);
   const matchAudioCues = matchesSearch(['audio', 'sound', 'cues', 'sound effects', 'alerts', 'notifications', 'victory fanfare', 'chime']);
@@ -906,6 +916,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               isSearching={isSearching}
               matchMinimize={matchMinimize}
               matchAutoSwitch={matchAutoSwitch}
+              matchAutoSwitchDraft={matchAutoSwitchDraft}
               matchAlwaysOnTop={matchAlwaysOnTop}
               matchAudioCues={matchAudioCues}
               matchExcludeSparky={matchExcludeSparky}
@@ -916,6 +927,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               matchSetupWizard={matchSetupWizard}
               minimizeToTray={minimizeToTray}
               autoSwitchLiveHud={autoSwitchLiveHud}
+              autoSwitchDraftHud={autoSwitchDraftHud}
               liveHudAlwaysOnTop={liveHudAlwaysOnTop}
               excludeSparkyMatches={excludeSparkyMatches}
               enableAudioCues={enableAudioCues}
@@ -928,6 +940,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               startupTabOptions={startupTabOptions}
               onToggleMinimizeToTray={handleToggleMinimizeToTray}
               onToggleAutoSwitchLiveHud={handleToggleAutoSwitchLiveHud}
+              onToggleAutoSwitchDraftHud={handleToggleAutoSwitchDraftHud}
               onToggleAlwaysOnTop={handleToggleAlwaysOnTop}
               onToggleExcludeSparky={handleToggleExcludeSparky}
               onToggleAudioCues={handleToggleAudioCues}

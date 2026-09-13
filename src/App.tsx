@@ -24,6 +24,8 @@ import CollectionView from './components/CollectionView';
 import { MatchHistoryView } from './components/MatchHistoryView';
 import { DeckLibraryView } from './components/DeckLibraryView';
 import { LiveHUDView } from './components/LiveHUDView';
+import { DraftHUDView, type DraftStateView } from './components/DraftHUDView';
+import { ensureDraftRatings } from './utils/seventeenLands';
 import { CardInspectorModal } from './components/CardInspectorModal';
 import { FirstTimeSetupWizard } from './components/FirstTimeSetupWizard';
 import { AvatarOnboardingModal } from './components/AvatarOnboardingModal';
@@ -646,12 +648,15 @@ export default function App() {
     reason_label?: string;
   } | null>(null);
 
+  const [draftState, setDraftState] = useState<DraftStateView | null>(null);
+
   useEffect(() => {
     loadTheme(activeThemeId);
     loadData();
     loadDeckOverview();
 
     let wasActive = false;
+    let draftWasActive = false;
 
     const pollInterval = setInterval(async () => {
       try {
@@ -736,6 +741,29 @@ export default function App() {
       } catch (e) {
         console.error('Failed polling live match state:', e);
       }
+
+      try {
+        const draft = await invoke<DraftStateView>('get_draft_state');
+        setDraftState(draft?.is_active || draft?.cards?.length ? draft : null);
+
+        if (draft?.is_active) {
+          if (!draftWasActive) {
+            draftWasActive = true;
+            if (localStorage.getItem('autoSwitchDraftHud') === 'true') {
+              setActiveTab('draft');
+            }
+          }
+          // Ratings are cached locally and only refetched once a day, so this
+          // is a no-op on every poll after the first pack of a set.
+          if (draft.set_code && draft.api_format) {
+            void ensureDraftRatings(draft.set_code, draft.api_format);
+          }
+        } else {
+          draftWasActive = false;
+        }
+      } catch (e) {
+        console.error('Failed polling draft state:', e);
+      }
     }, 1500);
 
     return () => {
@@ -780,6 +808,7 @@ export default function App() {
     { id: 'achievements', label: 'Achievements', manaIcon: 'ms-ability-duels-renowned' },
     { id: 'leaderboards', label: 'Leaderboards', manaIcon: 'ms-ability-kicker' },
     { id: 'live', label: 'Live Match HUD', manaIcon: 'ms-instant' },
+    { id: 'draft', label: 'Draft Assistant', manaIcon: 'ms-ability-devoid' },
     { id: 'settings', label: 'Settings', manaIcon: 'ms-ability-prototype' },
   ];
 
@@ -1237,6 +1266,15 @@ export default function App() {
             onShowCard={(card, isCommander) => openCardOverlay(card, isCommander)}
             formatChipColor={formatChipColor}
             onCloseMatch={() => setLiveMatchState(null)}
+          />
+        )}
+
+        {/* VIEW 3B: Draft Assistant */}
+        {activeTab === 'draft' && (
+          <DraftHUDView
+            palette={palette}
+            draftState={draftState}
+            onShowCard={(card) => openCardOverlay(card)}
           />
         )}
 

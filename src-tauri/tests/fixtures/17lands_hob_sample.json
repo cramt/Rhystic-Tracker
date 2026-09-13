@@ -1,0 +1,86 @@
+[
+  {
+    "name": "Bilbo, Luckwearer",
+    "mtga_id": 103402,
+    "rarity": "uncommon",
+    "color": "U",
+    "ever_drawn_win_rate": 0.6328125,
+    "ever_drawn_game_count": 640,
+    "avg_seen": 3.4189189,
+    "avg_pick": null,
+    "drawn_improvement_win_rate": 0.09482800000000002,
+    "win_rate": 0.58391338
+  },
+  {
+    "name": "Master's Councillors",
+    "mtga_id": 103420,
+    "rarity": "uncommon",
+    "color": "U",
+    "ever_drawn_win_rate": 0.63221477,
+    "ever_drawn_game_count": 745,
+    "avg_seen": 4.2600671,
+    "avg_pick": 5.01,
+    "drawn_improvement_win_rate": 0.056652070000000054,
+    "win_rate": 0.60570593
+  },
+  {
+    "name": "Goblin Plate Mail",
+    "mtga_id": 103537,
+    "rarity": "common",
+    "color": "BR",
+    "ever_drawn_win_rate": 0.59749145,
+    "ever_drawn_game_count": 877,
+    "avg_seen": 3.3441509,
+    "avg_pick": 4.3070866,
+    "drawn_improvement_win_rate": 0.011745349999999988,
+    "win_rate": 0.5905618
+  },
+  {
+    "name": "Stir Up Trouble",
+    "mtga_id": 103460,
+    "rarity": "common",
+    "color": "B",
+    "ever_drawn_win_rate": 0.58156912,
+    "ever_drawn_game_count": 803,
+    "avg_seen": 3.790132,
+    "avg_pick": 4.7867036,
+    "drawn_improvement_win_rate": 0.0007691200000000675,
+    "win_rate": 0.58110083
+  },
+  {
+    "name": "Attercop",
+    "mtga_id": 103495,
+    "rarity": "common",
+    "color": "G",
+    "ever_drawn_win_rate": 0.56288344,
+    "ever_drawn_game_count": 652,
+    "avg_seen": 5.1650079,
+    "avg_pick": 7.3099042,
+    "drawn_improvement_win_rate": -0.0006086199999999486,
+    "win_rate": 0.56371912
+  },
+  {
+    "name": "Dori, Bearer of Friends",
+    "mtga_id": 103470,
+    "rarity": "common",
+    "color": "R",
+    "ever_drawn_win_rate": 0.54209184,
+    "ever_drawn_game_count": 784,
+    "avg_seen": 4.5744807,
+    "avg_pick": 6.3258427,
+    "drawn_improvement_win_rate": -0.03949429999999998,
+    "win_rate": 0.56505576
+  },
+  {
+    "name": "Esgaroth Garrison",
+    "mtga_id": 103381,
+    "rarity": "common",
+    "color": "W",
+    "ever_drawn_win_rate": null,
+    "ever_drawn_game_count": 473,
+    "avg_seen": 7.3283133,
+    "avg_pick": 10.38253,
+    "drawn_improvement_win_rate": null,
+    "win_rate": 0.58394931
+  }
+]

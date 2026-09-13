@@ -6,11 +6,21 @@ use sqlx::Row;
 #[derive(Clone)]
 pub struct SharedDraftState(pub std::sync::Arc<tokio::sync::Mutex<DraftState>>);
 
-/// Minimum games-in-hand before a win rate is treated as signal. Under a few
-/// hundred games the rate swings by whole percentage points on noise, which is
-/// exactly the regime a freshly released set sits in — so these cards are shown
-/// with their sample size and no grade, rather than being ranked on noise.
+/// Our own floor on games-in-hand before a win rate is treated as signal.
+///
+/// 17Lands applies a stricter floor of its own and simply omits the rate below
+/// it — measured against HOB shortly after release, the highest sample with a
+/// null rate was 473 and the lowest with a rate was 505. So in practice their
+/// threshold binds first and this is a safety net. The presence of a rate, not
+/// the sample count, is therefore the primary gate: 45 of 188 HOB cards had
+/// over 200 games and no published rate, and grading those on a missing number
+/// would be worse than saying nothing.
 const MIN_GIH_SAMPLE: i64 = 200;
+
+/// Whether a card's win rate can be trusted enough to grade and rank on.
+fn is_gradeable(gih_wr: Option<f64>, gih_count: Option<i64>) -> bool {
+    gih_wr.is_some() && gih_count.unwrap_or(0) >= MIN_GIH_SAMPLE
+}
 
 /// Grades a card against the spread of its own set rather than a fixed cutoff.
 /// Absolute win rates are not comparable across sets — a 57% card is unremarkable
@@ -117,7 +127,7 @@ pub async fn get_draft_state(
                 name
             };
 
-            let sample_ok = gih_count.unwrap_or(0) >= MIN_GIH_SAMPLE;
+            let sample_ok = is_gradeable(gih_wr, gih_count);
             let grade = match (gih_wr, sample_ok) {
                 (Some(wr), true) => Some(grade_for(wr, mean, stddev)),
                 _ => None,
@@ -197,12 +207,24 @@ pub async fn get_draft_ratings_status(
     format: String,
 ) -> Result<serde_json::Value, String> {
     let db = DatabaseManager::init().await.map_err(|e| e.to_string())?;
+    ratings_status(db.pool(), &set_code, &format).await
+}
+
+/// Pool-taking half of `get_draft_ratings_status`. Split out because every
+/// `DatabaseManager::init()` in a test build opens its own temp database, so a
+/// command that inits internally cannot be round-tripped against one that does
+/// the same.
+async fn ratings_status(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    set_code: &str,
+    format: &str,
+) -> Result<serde_json::Value, String> {
     let row = sqlx::query(
         "SELECT fetched_at, card_count FROM draft_ratings_meta WHERE set_code = ? AND format = ?",
     )
     .bind(set_code.to_uppercase())
-    .bind(&format)
-    .fetch_optional(db.pool())
+    .bind(format)
+    .fetch_optional(pool)
     .await
     .map_err(|e| e.to_string())?;
 
@@ -229,6 +251,16 @@ pub async fn save_draft_ratings(
     cards: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
     let db = DatabaseManager::init().await.map_err(|e| e.to_string())?;
+    persist_ratings(db.pool(), &set_code, &format, &cards).await
+}
+
+/// Pool-taking half of `save_draft_ratings`; see `ratings_status` for why.
+async fn persist_ratings(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    set_code: &str,
+    format: &str,
+    cards: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
     let set_code = set_code.to_uppercase();
     let rows = cards.as_array().cloned().unwrap_or_default();
 
@@ -236,7 +268,7 @@ pub async fn save_draft_ratings(
     let mut unmatched = 0usize;
     let mut samples: Vec<f64> = Vec::new();
 
-    let mut tx = db.pool().begin().await.map_err(|e| e.to_string())?;
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     for c in &rows {
         let grp_id = match c.get("mtga_id").and_then(|v| v.as_i64()) {
             Some(id) => id,
@@ -249,8 +281,8 @@ pub async fn save_draft_ratings(
         let gih_wr = c.get("ever_drawn_win_rate").and_then(|v| v.as_f64());
         let gih_count = c.get("ever_drawn_game_count").and_then(|v| v.as_i64());
 
-        if let (Some(wr), Some(n)) = (gih_wr, gih_count) {
-            if n >= MIN_GIH_SAMPLE {
+        if is_gradeable(gih_wr, gih_count) {
+            if let Some(wr) = gih_wr {
                 samples.push(wr);
             }
         }
@@ -295,7 +327,7 @@ pub async fn save_draft_ratings(
     // surface any drift instead of silently showing packs with missing cards.
     for c in &rows {
         if let Some(id) = c.get("mtga_id").and_then(|v| v.as_i64()) {
-            if card_db::get_card_metadata(db.pool(), id).await.ok().flatten().is_none() {
+            if card_db::get_card_metadata(pool, id).await.ok().flatten().is_none() {
                 unmatched += 1;
             }
         }
@@ -327,7 +359,7 @@ pub async fn save_draft_ratings(
     .bind(saved as i64)
     .bind(mean)
     .bind(stddev)
-    .execute(db.pool())
+    .execute(pool)
     .await
     .map_err(|e| e.to_string())?;
 
@@ -361,5 +393,73 @@ mod tests {
     #[test]
     fn a_degenerate_spread_does_not_produce_a_division_by_zero() {
         assert_eq!(grade_for(0.60, 0.55, 0.0), "C");
+    }
+
+    #[test]
+    fn a_suppressed_win_rate_is_never_gradeable_however_large_the_sample() {
+        // 17Lands omits the rate below its own threshold, so a healthy sample
+        // size alone does not mean there is a number to grade.
+        assert!(!is_gradeable(None, Some(473)));
+        assert!(!is_gradeable(None, Some(100_000)));
+        assert!(!is_gradeable(Some(0.58), Some(3)));
+        assert!(is_gradeable(Some(0.58), Some(505)));
+    }
+
+    /// Real 17Lands rows for HOB, captured shortly after release. Includes one
+    /// card with a suppressed win rate so the null path stays covered.
+    const HOB_SAMPLE: &str = include_str!("../../tests/fixtures/17lands_hob_sample.json");
+
+    #[tokio::test]
+    async fn real_17lands_payload_round_trips_and_grades() {
+        let db = DatabaseManager::init().await.expect("test db");
+        let cards: serde_json::Value = serde_json::from_str(HOB_SAMPLE).unwrap();
+
+        let summary = persist_ratings(db.pool(), "hob", "PremierDraft", &cards)
+            .await
+            .expect("persist");
+
+        assert_eq!(summary["saved"], 7, "every row with an mtga_id is stored");
+        assert_eq!(
+            summary["graded_sample"], 6,
+            "the suppressed-rate card is excluded from the set's spread"
+        );
+
+        let mean = summary["mean_gih"].as_f64().unwrap();
+        let stddev = summary["stddev_gih"].as_f64().unwrap();
+        assert!((0.5..0.65).contains(&mean), "unexpected mean {mean}");
+        assert!(stddev > 0.0);
+
+        // Set code is normalised on the way in, so a lowercase fetch still hits.
+        let status = ratings_status(db.pool(), "HOB", "PremierDraft").await.unwrap();
+        assert_eq!(status["cached"], true);
+        assert_eq!(status["card_count"], 7);
+
+        // The best card in the sample should outrank the worst by a full grade.
+        let best = grade_for(0.6328125, mean, stddev); // Bilbo, Luckwearer
+        let worst = grade_for(0.54209184, mean, stddev); // Dori, Bearer of Friends
+        assert_ne!(best, worst);
+        assert!(
+            ["A+", "A", "B+"].contains(&best),
+            "top card of the set graded {best}"
+        );
+
+        // Re-persisting must update in place rather than duplicate.
+        let again = persist_ratings(db.pool(), "HOB", "PremierDraft", &cards)
+            .await
+            .expect("re-persist");
+        assert_eq!(again["saved"], 7);
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM draft_ratings WHERE set_code = 'HOB'")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(count, 7, "upsert, not insert");
+    }
+
+    #[tokio::test]
+    async fn an_uncached_set_reports_itself_as_uncached() {
+        let db = DatabaseManager::init().await.expect("test db");
+        let status = ratings_status(db.pool(), "ZZZ", "PremierDraft").await.unwrap();
+        assert_eq!(status["cached"], false);
     }
 }
