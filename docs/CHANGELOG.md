@@ -2,6 +2,17 @@
 
 All notable changes to Rhystic Tracker are documented here.
 
+## [1.6.0] - 2026-09-13
+
+### 🎴 Draft Assistant & 17Lands Pick Ratings
+- **Live Draft Assistant View**: New dedicated sidebar view that fills in as each pack is dealt, listing the pack best-first with every card's games-in-hand win rate, ALSA, IWD, sample size, and a letter grade. Includes a running pool with colour distribution, and an *Auto-Switch to Draft Assistant on Draft Start* setting alongside the existing Live Match HUD toggle.
+- **Full MTGA Draft Log Coverage**: Native GRE parser support for all six draft payload shapes Arena emits — `Draft.Notify` human packs, the combined `LogBusinessEvents` record, `Event_PlayerDraftMakePick`, quick-draft `DraftStatus`/`DraftPack` (both the flat and nested `Payload` envelopes), `BotDraft_DraftPick`, and `Draft_CompleteDraft` — normalised to one internal shape with 1-based pack and pick counters.
+- **Resolved Packs Never Masquerade as Live**: The combined Arena record carries the card you took, so it cannot exist until after the pick. Those packs are dimmed and labelled for review instead of being presented as a recommendation.
+- **Set-Relative Letter Grades**: Cards are graded on standard deviations from their own set's mean win rate rather than fixed cutoffs, since a 57% card is unremarkable in a high-variance set and a bomb in a flat one.
+- **Honest Low-Sample Handling**: A card is graded only when 17Lands has actually published a win rate for it. Measured against The Hobbit shortly after release, 45 of 188 cards had over 200 games in hand and no published rate, so these are marked `low n` with their sample size and sorted last rather than ranked on a missing number.
+- **Daily Cached Ratings & Offline Operation**: 17Lands data is fetched once per set and format per day into new `draft_ratings` and `draft_ratings_meta` tables (migrated automatically on boot) and keyed by 17Lands' `mtga_id`, which is the Arena GrpId — so ratings join directly onto the existing card cache with no name matching. The assistant works offline once a set has been fetched.
+- **Offline Draft Replay Harness**: New `cargo run --example offline_draft -- <Player.log>` replays a log's draft events and reports whether the client emitted any packs *before* the pick, which is what live recommendations depend on.
+
 ## [1.5.1] - 2026-09-13
 
 ### 🏆 Achievement Accuracy & Criteria Refinements

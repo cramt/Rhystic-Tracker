@@ -162,7 +162,11 @@ export const DraftHUDView: React.FC<DraftHUDViewProps> = ({ palette, draftState,
                   className={`w-9 h-7 flex items-center justify-center border text-xs font-mono font-bold shrink-0 ${
                     card.grade ? GRADE_STYLES[card.grade] || GRADE_STYLES.C : 'bg-neutral-900/50 text-neutral-600 border-white/10'
                   }`}
-                  title={card.grade ? 'Grade relative to this set' : 'Not enough games to grade'}
+                  title={
+                    card.grade
+                      ? 'Graded against every card in this set with a published 17Lands win rate'
+                      : '17Lands has not published a win rate for this card yet'
+                  }
                 >
                   {card.grade || '·'}
                 </div>

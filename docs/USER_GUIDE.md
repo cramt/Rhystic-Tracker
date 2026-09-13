@@ -336,6 +336,33 @@ Rhystic Tracker provides native GRE parser categorization and database normaliza
 
 ---
 
+### Draft Assistant & 17Lands Pick Ratings
+
+Join any draft or sealed event in MTGA and click **Draft Assistant** in the left navigation sidebar. The view fills in as each pack is dealt.
+
+> **Prerequisite:** **Detailed Logs (Plugin Support)** must be enabled in MTGA (Options → Account) and MTGA restarted. Without it Arena never writes pack contents to `Player.log` and no pack can be shown. This is the same setting the Live Match HUD requires.
+
+#### Reading a Pack
+Cards are listed best-first. Each row shows:
+- **Grade** — the card's standing within its own set, in standard deviations from that set's mean win rate. Fixed win-rate cutoffs are not comparable across sets, so the scale is relative: `A+` is roughly two standard deviations above the set mean, `C` is average, `F` is far below.
+- **GIH win rate** — games-in-hand win rate, the share of games won when the card was drawn or opened.
+- **ALSA / IWD / sample size** — average last seen at, improvement when drawn, and how many games the rate is based on.
+
+#### Cards Marked `low n`
+17Lands only publishes a win rate once a card has enough games, and early in a set's life most cards do not. Those cards are listed with their sample size, marked `low n`, given no grade, and sorted last — showing a grade there would be ranking on noise rather than data.
+
+#### Resolved Packs
+If a pack appears dimmed with *"This pack is already resolved"*, it was reconstructed from the record Arena writes **after** a pick, which contains the card that was taken. It is shown for review and is never a recommendation.
+
+#### Where the Data Comes From
+Aggregate limited statistics are from [17Lands](https://www.17lands.com), fetched once per set and format and cached locally in your own database. After the first fetch the assistant works offline, and it never uploads anything about your drafts. Cached ratings are refreshed at most once a day.
+
+#### Settings
+- *Auto-Switch to Draft Assistant on Draft Start* (**General & Behavior**) jumps to this view whenever you join a draft.
+- **Draft Assistant** can be chosen as the *Default Startup Tab*.
+
+---
+
 ### Live Match HUD & Real-Time Combat Feed
 While in an active match, click **Live Match HUD** in the left navigation sidebar (the sword icon pulses bright orange when a game is live).
 

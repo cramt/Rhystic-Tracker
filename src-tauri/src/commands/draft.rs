@@ -60,12 +60,20 @@ pub async fn get_draft_state(
     state: tauri::State<'_, SharedDraftState>,
 ) -> Result<serde_json::Value, String> {
     let draft = state.0.lock().await;
+    let db = DatabaseManager::init().await.map_err(|e| e.to_string())?;
+    draft_view(db.pool(), &draft).await
+}
 
+/// Pool-taking half of `get_draft_state`; see `ratings_status` for why. This is
+/// the exact payload the Draft Assistant renders.
+async fn draft_view(
+    pool: &sqlx::Pool<sqlx::Sqlite>,
+    draft: &DraftState,
+) -> Result<serde_json::Value, String> {
     if !draft.is_active && draft.current.is_none() {
         return Ok(serde_json::json!({ "is_active": false }));
     }
 
-    let db = DatabaseManager::init().await.map_err(|e| e.to_string())?;
     let set_code = draft.set_code.clone().unwrap_or_default();
     let format = draft.api_format.clone().unwrap_or_default();
 
@@ -74,7 +82,7 @@ pub async fn get_draft_state(
     )
     .bind(&set_code)
     .bind(&format)
-    .fetch_optional(db.pool())
+    .fetch_optional(pool)
     .await
     .map_err(|e| e.to_string())?;
 
@@ -96,13 +104,13 @@ pub async fn get_draft_state(
             .bind(&set_code)
             .bind(&format)
             .bind(*grp_id as i64)
-            .fetch_optional(db.pool())
+            .fetch_optional(pool)
             .await
             .map_err(|e| e.to_string())?;
 
             // Fall back to the local card cache for the name so an unrated card
             // (a new printing, or a set 17Lands has no data for) still renders.
-            let local = card_db::get_card_metadata(db.pool(), *grp_id as i64)
+            let local = card_db::get_card_metadata(pool, *grp_id as i64)
                 .await
                 .ok()
                 .flatten();
@@ -162,10 +170,10 @@ pub async fn get_draft_state(
         key(b).partial_cmp(&key(a)).unwrap_or(std::cmp::Ordering::Equal)
     });
 
-    let mut pool: Vec<serde_json::Value> = Vec::new();
+    let mut pool_cards: Vec<serde_json::Value> = Vec::new();
     for grp_id in &draft.pool {
-        let meta = card_db::get_card_metadata(db.pool(), *grp_id as i64).await.ok().flatten();
-        pool.push(serde_json::json!({
+        let meta = card_db::get_card_metadata(pool, *grp_id as i64).await.ok().flatten();
+        pool_cards.push(serde_json::json!({
             "grp_id": grp_id,
             "name": meta.as_ref().map(|m| m.name.clone()).unwrap_or_else(|| format!("#{}", grp_id)),
             "colors": meta.as_ref().and_then(|m| m.colors.clone()),
@@ -195,7 +203,7 @@ pub async fn get_draft_state(
         "ratings_available": meta.is_some(),
         "ratings_fetched_at": fetched_at,
         "cards": cards,
-        "pool": pool,
+        "pool": pool_cards,
     }))
 }
 
@@ -454,6 +462,79 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(count, 7, "upsert, not insert");
+    }
+
+    /// Drives real Arena log lines through the parser into the payload the
+    /// Draft Assistant renders, against real 17Lands data. This is the whole
+    /// pipeline short of the webview.
+    #[tokio::test]
+    async fn a_pack_renders_sorted_and_graded_from_log_lines() {
+        use crate::parser::parse_line;
+
+        let db = DatabaseManager::init().await.expect("test db");
+        let cards: serde_json::Value = serde_json::from_str(HOB_SAMPLE).unwrap();
+        persist_ratings(db.pool(), "HOB", "PremierDraft", &cards).await.unwrap();
+
+        let mut draft = DraftState::new();
+        // Exactly what Arena writes: join the pod, then deal pack 1 pick 1. The
+        // ids are the real HOB grp ids from the fixture, deliberately out of
+        // rating order so the sort has something to do.
+        for line in [
+            r#"[UnityCrossThreadLogger]==> Event_Join {"EventName":"PremierDraft_HOB_20260901"}"#,
+            r#"[UnityCrossThreadLogger]Draft.Notify {"draftId":"t","SelfPack":1,"SelfPick":1,"PackCards":"103381,103470,103402,103420"}"#,
+        ] {
+            draft.apply(&parse_line(line));
+        }
+
+        let view = draft_view(db.pool(), &draft).await.expect("view");
+
+        assert_eq!(view["is_active"], true);
+        assert_eq!(view["set_code"], "HOB");
+        assert_eq!(view["api_format"], "PremierDraft");
+        assert_eq!(view["pack"], 1);
+        assert_eq!(view["pick"], 1);
+        assert_eq!(view["status"], "awaiting_pick");
+        assert_eq!(view["ratings_available"], true);
+
+        let rendered = view["cards"].as_array().unwrap();
+        assert_eq!(rendered.len(), 4);
+
+        // Best first, and the card whose rate 17Lands suppressed sorts last
+        // rather than being ranked on a missing number.
+        assert_eq!(rendered[0]["name"], "Bilbo, Luckwearer");
+        assert_eq!(rendered[0]["low_sample"], false);
+        assert!(rendered[0]["grade"].is_string());
+
+        let last = &rendered[3];
+        assert_eq!(last["name"], "Esgaroth Garrison");
+        assert_eq!(last["low_sample"], true);
+        assert!(last["grade"].is_null(), "a suppressed rate must not be graded");
+
+        // Win rates descend across the graded cards.
+        let graded: Vec<f64> = rendered
+            .iter()
+            .filter(|c| c["low_sample"] == false)
+            .map(|c| c["gih_wr"].as_f64().unwrap())
+            .collect();
+        assert_eq!(graded.len(), 3);
+        assert!(graded.windows(2).all(|w| w[0] >= w[1]), "not sorted: {graded:?}");
+
+        // Picking updates the pool and retires the pack as a live decision.
+        draft.apply(&parse_line(
+            r#"[UnityCrossThreadLogger]==> Event_PlayerDraftMakePick {"DraftId":"t","Pack":1,"Pick":1,"GrpIds":[103402]}"#,
+        ));
+        let after = draft_view(db.pool(), &draft).await.unwrap();
+        assert_eq!(after["status"], "already_picked");
+        assert_eq!(after["picked"], 103402);
+        assert_eq!(after["pool"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_inactive_draft_renders_nothing() {
+        let db = DatabaseManager::init().await.expect("test db");
+        let view = draft_view(db.pool(), &DraftState::new()).await.unwrap();
+        assert_eq!(view["is_active"], false);
+        assert!(view["cards"].is_null());
     }
 
     #[tokio::test]

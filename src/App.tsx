@@ -176,9 +176,9 @@ export default function App() {
   }, [isSidebarCollapsedManual]);
 
   // Navigation & Filter State: Respect defaultStartupTab from settings, falling back to 'dashboard'
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'matches' | 'live' | 'decks' | 'collection' | 'achievements' | 'leaderboards' | 'settings'>(() => {
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'matches' | 'live' | 'draft' | 'decks' | 'collection' | 'achievements' | 'leaderboards' | 'settings'>(() => {
     const savedDefault = localStorage.getItem('defaultStartupTab');
-    if (savedDefault && ['dashboard', 'matches', 'live', 'decks', 'collection', 'achievements', 'leaderboards', 'settings'].includes(savedDefault)) {
+    if (savedDefault && ['dashboard', 'matches', 'live', 'draft', 'decks', 'collection', 'achievements', 'leaderboards', 'settings'].includes(savedDefault)) {
       return savedDefault as any;
     }
     return 'dashboard';

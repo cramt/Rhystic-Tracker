@@ -72,6 +72,9 @@ export const AboutTab: React.FC<AboutTabProps> = ({
             <p>
               Card metadata, symbol artwork, and mana pips are fetched via <strong className="text-white">Scryfall's API</strong> under Scryfall's Free Attribution License. Rhystic Tracker is free, open-source software built for the Magic: The Gathering community.
             </p>
+            <p>
+              Draft Assistant pick ratings are aggregate limited statistics from <strong className="text-white">17Lands</strong>, fetched at most once a day per set and cached locally. Rhystic Tracker is not affiliated with 17Lands, and sends them nothing about your drafts.
+            </p>
           </div>
         </div>
       )}
