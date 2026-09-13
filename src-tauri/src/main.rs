@@ -9,12 +9,14 @@ mod settings;
 mod deck_legitimacy;
 mod dashboard;
 mod client_loc;
+mod draft;
 
 use tokio::sync::mpsc;
 use std::path::PathBuf;
 use tailer::{FileTailer, TailerEvent};
 use parser::{parse_line, ParsedEvent};
 use match_assembler::{MatchAssembler, PRESET_EVENT_DECK_NAME};
+use draft::DraftState;
 use db::DatabaseManager;
 use tauri::Emitter;
 use tauri::Manager;
@@ -41,6 +43,7 @@ async fn run_tailer_supervisor(
     mut path_rx: tokio::sync::watch::Receiver<String>,
     db_manager: std::sync::Arc<DatabaseManager>,
     assembler_ref: std::sync::Arc<tokio::sync::Mutex<MatchAssembler>>,
+    draft_ref: std::sync::Arc<tokio::sync::Mutex<DraftState>>,
 ) {
     loop {
         let path = PathBuf::from(path_rx.borrow().clone());
@@ -51,7 +54,12 @@ async fn run_tailer_supervisor(
         let stop_handle = tailer.stop_handle();
 
         let tailer_task = tokio::spawn(tailer.run());
-        let processing_task = tokio::spawn(process_tailer_events(rx, db_manager.clone(), assembler_ref.clone()));
+        let processing_task = tokio::spawn(process_tailer_events(
+            rx,
+            db_manager.clone(),
+            assembler_ref.clone(),
+            draft_ref.clone(),
+        ));
 
         tokio::select! {
             _ = path_rx.changed() => {
@@ -193,6 +201,7 @@ async fn evaluate_deck_achievements(
 async fn dispatch_parsed_event(
     event: ParsedEvent,
     assembler: &mut MatchAssembler,
+    draft_state: &mut DraftState,
     db_manager: &DatabaseManager,
 ) {
     match event {
@@ -408,6 +417,12 @@ async fn dispatch_parsed_event(
                 evaluate_deck_achievements(db_manager, &record, min_life).await;
             }
         }
+        draft_event @ (ParsedEvent::DraftStarted { .. }
+        | ParsedEvent::DraftPack { .. }
+        | ParsedEvent::DraftPick { .. }
+        | ParsedEvent::DraftComplete) => {
+            draft_state.apply(&draft_event);
+        }
         ParsedEvent::Unknown => {}
     }
 }
@@ -417,6 +432,7 @@ async fn process_tailer_events(
     mut rx: mpsc::Receiver<TailerEvent>,
     db_manager: std::sync::Arc<DatabaseManager>,
     assembler_ref: std::sync::Arc<tokio::sync::Mutex<MatchAssembler>>,
+    draft_ref: std::sync::Arc<tokio::sync::Mutex<DraftState>>,
 ) {
     let mut json_buffer = String::new();
     let mut brace_depth = 0;
@@ -457,12 +473,14 @@ async fn process_tailer_events(
 
                         let mut assembler = assembler_ref.lock().await;
                         let parsed = parse_line(&payload_str);
-                        dispatch_parsed_event(parsed, &mut assembler, &db_manager).await;
+                        let mut draft_state = draft_ref.lock().await;
+                        dispatch_parsed_event(parsed, &mut assembler, &mut draft_state, &db_manager).await;
                     }
                 } else {
                     let mut assembler = assembler_ref.lock().await;
                     let parsed = parse_line(&line);
-                    dispatch_parsed_event(parsed, &mut assembler, &db_manager).await;
+                    let mut draft_state = draft_ref.lock().await;
+                    dispatch_parsed_event(parsed, &mut assembler, &mut draft_state, &db_manager).await;
                 }
             }
         }
@@ -482,6 +500,9 @@ fn main() {
     let shared_assembler = std::sync::Arc::new(tokio::sync::Mutex::new(MatchAssembler::new()));
     let shared_state = SharedMatchState(shared_assembler.clone());
 
+    let shared_draft = std::sync::Arc::new(tokio::sync::Mutex::new(DraftState::new()));
+    let draft_state = SharedDraftState(shared_draft.clone());
+
     // Launch Tauri Native App Window with single-instance enforcement and tokio async setup
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -493,8 +514,10 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(shared_state)
+        .manage(draft_state)
         .setup(move |app| {
             let assembler_ref = shared_assembler.clone();
+            let draft_ref = shared_draft.clone();
 
             // Watch channel: set_log_path() pushes a new effective path and the
             // supervisor restarts the tailer on it.
@@ -510,7 +533,7 @@ fn main() {
                     }
                 };
 
-                run_tailer_supervisor(path_rx, db_manager, assembler_ref).await;
+                run_tailer_supervisor(path_rx, db_manager, assembler_ref, draft_ref).await;
             });
 
             // Background card database auto-sync on startup if cards_cache is empty
@@ -698,6 +721,9 @@ fn main() {
             get_match_turn_events,
             get_impactful_cards,
             get_live_match_state,
+            get_draft_state,
+            get_draft_ratings_status,
+            save_draft_ratings,
             get_log_path,
             set_log_path,
             get_minimize_to_tray,

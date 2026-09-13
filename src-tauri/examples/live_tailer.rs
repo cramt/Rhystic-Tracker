@@ -119,6 +119,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         println!("[LIVE TEST RUNNER] Upserted match record into rhystic_dev.db!");
                     }
                 }
+                // Draft events have their own replay harness in offline_draft.rs.
+                ParsedEvent::DraftStarted { .. }
+                | ParsedEvent::DraftPack { .. }
+                | ParsedEvent::DraftPick { .. }
+                | ParsedEvent::DraftComplete => {}
                 ParsedEvent::Unknown => {}
             }
         }

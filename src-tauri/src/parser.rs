@@ -40,10 +40,24 @@ pub enum ParsedEvent {
     },
     MulliganEvent { seat_id: u32, is_mulligan: bool, num_cards: Option<u32> },
     MatchCompleted { match_id: String, winning_team_id: u32, reason: String },
+    DraftStarted { event_name: String, set_code: Option<String>, api_format: String },
+    /// A pack the player was shown. `picked` is set only on the combined
+    /// LogBusinessEvents record, which reports the pack and the taken card
+    /// together. `live` is false for that record: it cannot exist until after
+    /// the pick, so it must never be presented as a pack awaiting a decision.
+    DraftPack { pack: u32, pick: u32, card_ids: Vec<u32>, picked: Option<u32>, live: bool },
+    DraftPick { grp_id: u32 },
+    DraftComplete,
     Unknown,
 }
 
 pub fn parse_line(line: &str) -> ParsedEvent {
+    // 0. Draft events. Checked first: none of the shapes below overlap with
+    // match or GRE traffic, and the pre-filter rejects non-draft lines cheaply.
+    if let Some(event) = parse_draft_line(line) {
+        return event;
+    }
+
     // 1. Authentication Response
     if line.contains("authenticateResponse") {
         if let Some(start) = line.find('{') {
@@ -592,6 +606,208 @@ pub fn parse_line(line: &str) -> ParsedEvent {
     ParsedEvent::Unknown
 }
 
+/// Substrings that identify a draft line, chosen so that none of them spans an
+/// underscore.
+///
+/// Arena spells these keys inconsistently across client versions — both
+/// `Event_Join`/`EventJoin` and `Event_PlayerDraftMakePick`/`EventPlayerDraftMakePick`
+/// occur — so matching the full key misses half the drafts depending on which
+/// spelling you picked. Matching only the part after the underscore is immune to
+/// the difference and costs nothing, where normalising the whole line would
+/// allocate on every log line in the process.
+const DRAFT_LINE_MARKERS: [&str; 7] = [
+    "Draft.Notify",  // human draft, pack presented
+    "DraftStatus",   // quick draft, pack presented
+    "PickGrpId",     // human draft, combined post-pick record
+    "DraftPick",     // BotDraft_DraftPick
+    "DraftMakePick", // Event_PlayerDraftMakePick
+    "CompleteDraft", // Draft_CompleteDraft
+    "Join",          // Event_Join, which names the event
+];
+
+/// Card id arrays arrive as numbers in some payloads and numeric strings in
+/// others.
+fn json_ids(value: Option<&serde_json::Value>) -> Vec<u32> {
+    value
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|c| {
+                    c.as_u64()
+                        .or_else(|| c.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+                })
+                .map(|n| n as u32)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn json_u32(value: &serde_json::Value, key: &str) -> Option<u32> {
+    value
+        .get(key)
+        .and_then(|n| {
+            n.as_u64()
+                .or_else(|| n.as_str().and_then(|s| s.parse::<u64>().ok()))
+        })
+        .map(|n| n as u32)
+}
+
+/// Draft event ids are `<EventType>_<SET>_<date>`, e.g. `PremierDraft_HOB_20260901`
+/// or `QuickDraft_Y26SOS_20260105`. Returns the set segment, which is also the
+/// 17Lands `expansion` query parameter.
+pub fn draft_set_code(event_name: &str) -> Option<String> {
+    event_name
+        .split('_')
+        .skip(1)
+        .find(|seg| {
+            (3..=6).contains(&seg.len())
+                && seg.chars().all(|c| c.is_ascii_alphanumeric())
+                && seg.chars().any(|c| c.is_ascii_alphabetic())
+        })
+        .map(|s| s.to_uppercase())
+}
+
+/// Maps a draft event id onto the 17Lands `format` query parameter. Returns
+/// None for constructed events, which is also how draft events are recognised.
+pub fn draft_api_format(event_name: &str) -> Option<&'static str> {
+    let s = event_name.to_lowercase().replace('_', "");
+    // Ordering matters: the traditional variants contain the plain ones.
+    if s.contains("tradsealed") {
+        Some("TradSealed")
+    } else if s.contains("traddraft") {
+        Some("TradDraft")
+    } else if s.contains("premierdraft") {
+        Some("PremierDraft")
+    } else if s.contains("quickdraft") || s.contains("botdraft") {
+        Some("QuickDraft")
+    } else if s.contains("sealed") {
+        Some("Sealed")
+    } else if s.contains("draft") {
+        // Unrecognised draft event. PremierDraft is the largest 17Lands dataset,
+        // so it is the least-wrong fallback for showing ratings at all.
+        Some("PremierDraft")
+    } else {
+        None
+    }
+}
+
+/// Parses the draft-specific Arena log lines, returning None for everything else.
+///
+/// Six shapes reach us and they agree on almost nothing: key spelling, nesting
+/// depth, whether card ids are an array or a comma-joined string, and whether
+/// the pack/pick counters start at 0 or 1. Everything is normalised here so the
+/// rest of the app sees one shape with 1-based counters.
+fn parse_draft_line(line: &str) -> Option<ParsedEvent> {
+    if !DRAFT_LINE_MARKERS.iter().any(|m| line.contains(m)) {
+        return None;
+    }
+
+    let start = line.find('{')?;
+    let v: serde_json::Value = serde_json::from_str(line[start..].trim()).ok()?;
+
+    if line.contains("CompleteDraft") && v.get("DraftId").is_some() {
+        return Some(ParsedEvent::DraftComplete);
+    }
+
+    // Joining a pod names the event, which is the only place the set code and
+    // the 17Lands format come from.
+    if line.contains("Join") {
+        if let Some(name) = v.get("EventName").and_then(|n| n.as_str()) {
+            if let Some(api_format) = draft_api_format(name) {
+                return Some(ParsedEvent::DraftStarted {
+                    event_name: name.to_string(),
+                    set_code: draft_set_code(name),
+                    api_format: api_format.to_string(),
+                });
+            }
+        }
+    }
+
+    // Quick draft pack. The envelope moved between client versions: DraftStatus
+    // sits at the top level in newer logs and inside a `Payload` JSON *string*
+    // in older ones, so the string needs a second parse.
+    let nested = v
+        .get("Payload")
+        .and_then(|p| p.as_str())
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+    let quick = if v.get("DraftStatus").is_some() {
+        Some(&v)
+    } else {
+        nested.as_ref().filter(|p| p.get("DraftStatus").is_some())
+    };
+    if let Some(q) = quick {
+        if q.get("DraftStatus").and_then(|s| s.as_str()) == Some("PickNext") {
+            let card_ids = json_ids(q.get("DraftPack"));
+            if !card_ids.is_empty() {
+                return Some(ParsedEvent::DraftPack {
+                    // Bot/quick counters are 0-based, unlike Draft.Notify's.
+                    pack: json_u32(q, "PackNumber").unwrap_or(0) + 1,
+                    pick: json_u32(q, "PickNumber").unwrap_or(0) + 1,
+                    card_ids,
+                    picked: None,
+                    live: true,
+                });
+            }
+        }
+    }
+
+    if line.contains("DraftPick") {
+        if let Some(info) = v.get("PickInfo") {
+            let grp_id = json_u32(info, "CardId")
+                .or_else(|| json_ids(info.get("CardIds")).first().copied());
+            if let Some(grp_id) = grp_id {
+                return Some(ParsedEvent::DraftPick { grp_id });
+            }
+        }
+    }
+
+    // Human draft, combined record: pack contents and the card taken from it,
+    // written together after the pick resolves. Identified by payload shape
+    // rather than by the LogBusinessEvents key, since the shape is unique and
+    // does not depend on how the client spelled the key.
+    if v.get("PickGrpId").is_some() && v.get("CardsInPack").is_some() {
+        let card_ids = json_ids(v.get("CardsInPack"));
+        if !card_ids.is_empty() {
+            return Some(ParsedEvent::DraftPack {
+                pack: json_u32(&v, "PackNumber").unwrap_or(0) + 1,
+                pick: json_u32(&v, "PickNumber").unwrap_or(0) + 1,
+                card_ids,
+                picked: json_u32(&v, "PickGrpId"),
+                live: false,
+            });
+        }
+    }
+
+    // Human draft, pack presentation. This is the only human-draft shape that
+    // arrives before the pick, so the live assistant depends on it entirely.
+    if line.contains("Draft.Notify") && v.get("method").is_none() {
+        if let Some(cards) = v.get("PackCards").and_then(|c| c.as_str()) {
+            let card_ids: Vec<u32> = cards
+                .split(',')
+                .filter_map(|c| c.trim().parse::<u32>().ok())
+                .collect();
+            if !card_ids.is_empty() {
+                return Some(ParsedEvent::DraftPack {
+                    // SelfPack/SelfPick are already 1-based.
+                    pack: json_u32(&v, "SelfPack").unwrap_or(1),
+                    pick: json_u32(&v, "SelfPick").unwrap_or(1),
+                    card_ids,
+                    picked: None,
+                    live: true,
+                });
+            }
+        }
+    }
+
+    if line.contains("DraftMakePick") {
+        if let Some(&grp_id) = json_ids(v.get("GrpIds")).first() {
+            return Some(ParsedEvent::DraftPick { grp_id });
+        }
+    }
+
+    None
+}
+
 pub fn normalize_format(raw_event_id: &str) -> String {
     let s = raw_event_id.to_lowercase();
     if s.is_empty() {
@@ -925,5 +1141,137 @@ mod tests {
             }
             other => panic!("expected MulliganEvent accept, got {:?}", other),
         }
+    }
+
+    // Draft payload shapes. Field names and nesting follow the 17Lands uploader
+    // (rconroy293/mtga-log-client), which is the reference implementation for
+    // this part of the log format.
+
+    #[test]
+    fn test_draft_set_code_and_api_format() {
+        assert_eq!(draft_set_code("PremierDraft_HOB_20260901").as_deref(), Some("HOB"));
+        assert_eq!(draft_set_code("QuickDraft_Y26SOS_20260105").as_deref(), Some("Y26SOS"));
+        assert_eq!(draft_set_code("Sealed_TDM_20250401").as_deref(), Some("TDM"));
+        // Not a draft, and no segment that looks like a set code.
+        assert_eq!(draft_set_code("Jump_In_2024"), None);
+
+        assert_eq!(draft_api_format("PremierDraft_HOB_20260901"), Some("PremierDraft"));
+        assert_eq!(draft_api_format("QuickDraft_HOB_20260908"), Some("QuickDraft"));
+        // Traditional variants must not be swallowed by the plain ones.
+        assert_eq!(draft_api_format("TradDraft_HOB_20260901"), Some("TradDraft"));
+        assert_eq!(draft_api_format("TradSealed_HOB_20260901"), Some("TradSealed"));
+        assert_eq!(draft_api_format("Sealed_HOB_20260901"), Some("Sealed"));
+        assert_eq!(draft_api_format("Ladder"), None);
+    }
+
+    #[test]
+    fn test_draft_pod_join_parsing() {
+        let line = r#"[UnityCrossThreadLogger]==> Event_Join {"EventName":"PremierDraft_HOB_20260901","InternalEventName":"PremierDraft_HOB_20260901"}"#;
+        match parse_line(line) {
+            ParsedEvent::DraftStarted { event_name, set_code, api_format } => {
+                assert_eq!(event_name, "PremierDraft_HOB_20260901");
+                assert_eq!(set_code.as_deref(), Some("HOB"));
+                assert_eq!(api_format, "PremierDraft");
+            }
+            other => panic!("expected DraftStarted, got {:?}", other),
+        }
+
+        // Arena also emits the key without the underscore.
+        let no_underscore = r#"[UnityCrossThreadLogger]==> EventJoin {"EventName":"QuickDraft_HOB_20260908"}"#;
+        match parse_line(no_underscore) {
+            ParsedEvent::DraftStarted { api_format, .. } => assert_eq!(api_format, "QuickDraft"),
+            other => panic!("expected DraftStarted for underscore-less key, got {:?}", other),
+        }
+
+        // Constructed events join the same way and must not start a draft.
+        let constructed = r#"[UnityCrossThreadLogger]==> Event_Join {"EventName":"Ladder"}"#;
+        assert!(matches!(parse_line(constructed), ParsedEvent::Unknown));
+    }
+
+    #[test]
+    fn test_human_draft_notify_pack_parsing() {
+        // PackCards is a comma-joined string, and SelfPack/SelfPick are 1-based.
+        let line = r#"[UnityCrossThreadLogger]Draft.Notify {"draftId":"abc","SelfPick":4,"SelfPack":1,"PackCards":"103368,103369,103370"}"#;
+        match parse_line(line) {
+            ParsedEvent::DraftPack { pack, pick, card_ids, picked, live } => {
+                assert_eq!((pack, pick), (1, 4));
+                assert_eq!(card_ids, vec![103368, 103369, 103370]);
+                assert_eq!(picked, None);
+                assert!(live, "Draft.Notify arrives before the pick");
+            }
+            other => panic!("expected DraftPack, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_quick_draft_pack_parsing_both_envelopes() {
+        // Newer logs: DraftStatus at the top level, 0-based counters.
+        let flat = r#"[UnityCrossThreadLogger]==> BotDraft_DraftStatus {"DraftStatus":"PickNext","EventName":"QuickDraft_HOB_20260908","PackNumber":0,"PickNumber":3,"DraftPack":["103368","103369"]}"#;
+        match parse_line(flat) {
+            ParsedEvent::DraftPack { pack, pick, card_ids, live, .. } => {
+                assert_eq!((pack, pick), (1, 4), "0-based counters are normalised to 1-based");
+                assert_eq!(card_ids, vec![103368, 103369]);
+                assert!(live);
+            }
+            other => panic!("expected DraftPack from flat envelope, got {:?}", other),
+        }
+
+        // Older logs: the same object inside a Payload JSON string.
+        let nested = r#"[UnityCrossThreadLogger]==> BotDraft_DraftStatus {"CurrentModule":"Draft","Payload":"{\"DraftStatus\":\"PickNext\",\"PackNumber\":1,\"PickNumber\":0,\"DraftPack\":[\"103371\"]}"}"#;
+        match parse_line(nested) {
+            ParsedEvent::DraftPack { pack, pick, card_ids, .. } => {
+                assert_eq!((pack, pick), (2, 1));
+                assert_eq!(card_ids, vec![103371]);
+            }
+            other => panic!("expected DraftPack from nested envelope, got {:?}", other),
+        }
+
+        // Anything other than PickNext is not a pack awaiting a decision.
+        let complete = r#"[UnityCrossThreadLogger]==> BotDraft_DraftStatus {"DraftStatus":"Complete","DraftPack":["103368"]}"#;
+        assert!(matches!(parse_line(complete), ParsedEvent::Unknown));
+    }
+
+    #[test]
+    fn test_human_draft_combined_record_is_not_live() {
+        // Carries the card taken, so it can only have been written after the pick.
+        let line = r#"[UnityCrossThreadLogger]==> LogBusinessEvents {"DraftId":"abc","EventId":"PremierDraft_HOB_20260901","PackNumber":0,"PickNumber":0,"CardsInPack":[103368,103369],"PickGrpId":103369,"AutoPick":false,"TimeRemainingOnPick":52.5}"#;
+        match parse_line(line) {
+            ParsedEvent::DraftPack { pack, pick, card_ids, picked, live } => {
+                assert_eq!((pack, pick), (1, 1));
+                assert_eq!(card_ids, vec![103368, 103369]);
+                assert_eq!(picked, Some(103369));
+                assert!(!live, "a record containing the pick must never drive the live view");
+            }
+            other => panic!("expected DraftPack, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_draft_pick_parsing() {
+        let human = r#"[UnityCrossThreadLogger]==> Event_PlayerDraftMakePick {"DraftId":"abc","Pack":1,"Pick":4,"GrpIds":[103369]}"#;
+        match parse_line(human) {
+            ParsedEvent::DraftPick { grp_id } => assert_eq!(grp_id, 103369),
+            other => panic!("expected DraftPick, got {:?}", other),
+        }
+
+        let bot = r#"[UnityCrossThreadLogger]==> BotDraft_DraftPick {"PickInfo":{"EventName":"QuickDraft_HOB_20260908","PackNumber":0,"PickNumber":0,"CardId":103368}}"#;
+        match parse_line(bot) {
+            ParsedEvent::DraftPick { grp_id } => assert_eq!(grp_id, 103368),
+            other => panic!("expected DraftPick from bot draft, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_draft_complete_parsing() {
+        let line = r#"[UnityCrossThreadLogger]==> Draft_CompleteDraft {"DraftId":"abc","EventName":"PremierDraft_HOB_20260901"}"#;
+        assert!(matches!(parse_line(line), ParsedEvent::DraftComplete));
+    }
+
+    #[test]
+    fn test_non_draft_lines_are_untouched() {
+        // The draft pre-filter runs on every line; it must not intercept match traffic.
+        let gre = r#"[UnityCrossThreadLogger]Match to XYZ: GreToClientEvent {"greToClientEvent":{"greToClientMessages":[]}}"#;
+        assert!(matches!(parse_line(gre), ParsedEvent::Unknown));
+        assert!(matches!(parse_line("not json at all"), ParsedEvent::Unknown));
     }
 }

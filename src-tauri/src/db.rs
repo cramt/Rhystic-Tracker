@@ -180,6 +180,38 @@ CREATE TABLE IF NOT EXISTS deck_achievements (
     UNIQUE(deck_name, achievement_id, tier)
 );
 CREATE INDEX IF NOT EXISTS idx_deck_achievements_deck ON deck_achievements(deck_name);
+-- Aggregate limited performance per card, fetched from 17Lands and cached so the
+-- Draft Assistant works offline and only hits their service once a day per set.
+-- grp_id is 17Lands' own mtga_id, which is the Arena GrpId, so this joins
+-- directly onto cards_cache.
+CREATE TABLE IF NOT EXISTS draft_ratings (
+    set_code TEXT NOT NULL,
+    format TEXT NOT NULL,
+    grp_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    rarity TEXT,
+    color TEXT,
+    gih_wr REAL,
+    gih_count INTEGER,
+    alsa REAL,
+    ata REAL,
+    iwd REAL,
+    win_rate REAL,
+    PRIMARY KEY (set_code, format, grp_id)
+);
+CREATE INDEX IF NOT EXISTS idx_draft_ratings_lookup ON draft_ratings(set_code, format, grp_id);
+-- Per set+format summary of the cached ratings. mean_gih/stddev_gih are stored so
+-- grading a pack is a lookup rather than a scan, and fetched_at drives the daily
+-- refresh check.
+CREATE TABLE IF NOT EXISTS draft_ratings_meta (
+    set_code TEXT NOT NULL,
+    format TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    card_count INTEGER NOT NULL,
+    mean_gih REAL,
+    stddev_gih REAL,
+    PRIMARY KEY (set_code, format)
+);
 "#;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -645,6 +677,37 @@ impl DatabaseManager {
                 UNIQUE(deck_name, achievement_id, tier)
             );
             CREATE INDEX IF NOT EXISTS idx_deck_achievements_deck ON deck_achievements(deck_name);
+            "#
+        ).execute(&pool).await;
+
+        // Migration: 17Lands draft rating cache for the Draft Assistant.
+        let _ = sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS draft_ratings (
+                set_code TEXT NOT NULL,
+                format TEXT NOT NULL,
+                grp_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                rarity TEXT,
+                color TEXT,
+                gih_wr REAL,
+                gih_count INTEGER,
+                alsa REAL,
+                ata REAL,
+                iwd REAL,
+                win_rate REAL,
+                PRIMARY KEY (set_code, format, grp_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_draft_ratings_lookup ON draft_ratings(set_code, format, grp_id);
+            CREATE TABLE IF NOT EXISTS draft_ratings_meta (
+                set_code TEXT NOT NULL,
+                format TEXT NOT NULL,
+                fetched_at TEXT NOT NULL,
+                card_count INTEGER NOT NULL,
+                mean_gih REAL,
+                stddev_gih REAL,
+                PRIMARY KEY (set_code, format)
+            );
             "#
         ).execute(&pool).await;
 
